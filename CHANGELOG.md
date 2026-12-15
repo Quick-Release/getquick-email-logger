@@ -1,10 +1,10 @@
 # Changelog
 
-## 2.0.0 — Unreleased
+## 2.0.0 — 2026-12-15
 
 Renamed from **getquick-email-logger** to **GQ Email**. Upgrading moves the
 existing data in place; read the [migration guide](docs/migration.md) before
-switching a Site. Proposed version: 2.0.0, because the package, namespace,
+switching a Site. Major version because the package, namespace,
 PHP minimum, licence and deactivation behaviour change.
 
 ### Changed
