@@ -1,58 +1,82 @@
-# getquick-email-logger
+# GQ Email
 
-**getquick-email-logger** is a robust WordPress plugin designed to capture and persist email delivery logs in a dedicated database table. It provides seamless integration for both standard `wp_mail()` and AWS SES (via the `aws-ses-wp-mail` plugin).
+Private, proprietary WordPress plugin for GETQUICK Sites. It logs every email
+a Site sends, through `wp_mail()` or the
+[aws-ses-wp-mail](https://github.com/humanmade/aws-ses-wp-mail) plugin, in its
+own tables, and adds:
 
-## Key Features
+- **Log viewer** under **Settings → GQ Email**, with resend for entries that
+  store the message, and a test-email form.
+- **Suppression.** A hard bounce or blocklisted address reported by SES goes on
+  the suppression list. Mail to a listed address, or to a blocked domain
+  (Settings → Blocked domains), is not sent and is logged as `suppressed`.
+- **Discord notifications** of sent and failed mail through a webhook.
+- **WPGraphQL** `sentEmailLogs`: sent mail of the last 30 days with cursor
+  pagination, for users with `manage_options` only.
+- **Retention.** A daily cron event deletes logs older than 90 days.
+- **Plugin telemetry** counts through gq-config ([ADR 0002](docs/adr/0002-telemetry-counts-only.md)).
 
-- **Centralized Logging:** Persists all sent and failed email attempts into a custom `getquick_email_logs` table.
-- **Modern OOP Architecture:** Fully refactored to use PHP 8.1+ features, PSR-4 namespacing, and a clean Singleton-based orchestrator.
-- **Discord Integration:** Real-time notifications for email events via Discord webhooks.
-- **WPGraphQL Support:** Exposes a `sentEmailLogs` field for external consumption of delivery logs with cursor-based pagination.
-- **Admin Log Viewer:** A dedicated interface to browse, search, and resend logged emails.
-- **Developer Tools:** Built-in seeders for generating test data and tools for database maintenance.
-
-## Requirements
-
-- **PHP:** 8.1 or higher.
-- **WordPress:** 6.0 or higher.
-- **Composer:** Required for PSR-4 autoloading.
-- **Action Scheduler:** (Optional) If available, the plugin will use it for non-blocking asynchronous database writes.
+GQ Email was called **getquick-email-logger** up to 1.2.x. Upgrading moves
+the existing data in place; see the [migration guide](docs/migration.md).
 
 ## Installation
 
-1. Clone or upload the plugin to your `wp-content/plugins` directory.
-2. Navigate to the plugin folder and run:
-   ```bash
-   composer install --no-dev --optimize-autoloader
-   ```
-3. Activate the plugin through the WordPress 'Plugins' menu.
+Install `getquick/gq-email` from the private GETQUICK Composer registry; it
+lands in `plugins/gq-email/`. Activate it with `wp plugin activate gq-email`.
+A manual install must include the plugin's Composer autoloader
+(`composer install --no-dev` in the plugin directory).
+
+Requires PHP 8.3 and WordPress 6.4 or later. Action Scheduler is optional:
+when present, writes are queued instead of happening during the request.
+
+**Deactivating keeps all data.** Only deleting the plugin (uninstall) removes
+its tables and settings, on every site of a network.
+
+## Configuration
+
+Optional constants in `wp-config.php`:
+
+| Constant                                | Default         | Effect                                                             |
+| --------------------------------------- | --------------- | ------------------------------------------------------------------ |
+| `GQ_EMAIL_ENABLED`                      | `true`          | `false` turns off all capture and features.                        |
+| `GQ_EMAIL_TABLE_NAME`                   | `gq_email_logs` | Log table name (the prefix is added; bounces use `_bounces`).      |
+| `GQ_EMAIL_RETENTION_DAYS`               | `90`            | Days of logs to keep.                                              |
+| `GQ_EMAIL_CLEANUP_BATCH_SIZE`           | `1000`          | Rows deleted per batch by the daily cleanup.                       |
+| `GQ_EMAIL_CLEANUP_MAX_BATCHES`          | `3`             | Batches per daily cleanup run.                                     |
+| `GQ_EMAIL_SENT_WINDOW_DAYS`             | `30`            | How far back `sentEmailLogs` reads.                                |
+| `GQ_EMAIL_GRAPHQL_ENABLED`              | `true`          | `false` removes the WPGraphQL field.                               |
+| `GQ_EMAIL_GRAPHQL_MAX_PAGE_SIZE`        | `100`           | Largest `first` for `sentEmailLogs`.                               |
+| `GQ_EMAIL_DISCORD_ENABLED`              | setting         | Overrides the Discord settings screen; likewise `_WEBHOOK_URL`, `_USERNAME`, `_NOTIFY_SENT`, `_NOTIFY_FAILED`, `_INCLUDE_SUBJECT`, `_INCLUDE_RECIPIENTS`, `_TIMEOUT_SECONDS`. |
+
+Each `GETQUICK_EMAIL_LOGGER_<NAME>` constant from 1.x still works when the
+`GQ_EMAIL_<NAME>` one isn't defined, with a deprecation notice under
+`WP_DEBUG`. `GETQUICK_EMAIL_LOGGER_TABLE_NAME` is the exception: it names the
+1.x table to migrate from.
+
+Prefer the constants for the Discord webhook URL: it is a credential, and a
+constant keeps it out of the database.
+
+## Hooks
+
+| Hook                               | Type   | Arguments                                   |
+| ---------------------------------- | ------ | ------------------------------------------- |
+| `gq_email_event`                   | filter | `$event, $status, $mailData, $overrides`    |
+| `gq_email_inserted`                | action | `$id, $event`                               |
+| `gq_email_insert_failed`           | action | `$dbError, $event`                          |
+| `gq_email_cleanup_completed`       | action | `$deleted, $cutoffUtc`                      |
+| `gq_email_discord_message`         | filter | `$message, $event`                          |
+| `gq_email_discord_delivery_failed` | action | `$response, $event, $payload`               |
+
+The `getquick_email_logger_*` names still fire after these, as deprecated.
 
 ## Architecture
 
-The plugin follows a modern, modular design:
-- `src/Admin/`: Management of the WordPress admin interface and settings.
-- `src/Database/`: Data access layer (`LogRepository`) and schema management.
-- `src/GraphQL/`: Registration of types and fields for WPGraphQL.
-- `src/Integrations/`: Services for external platforms like Discord.
-- `src/Mail/`: Core logic for capturing email hooks and the resending engine.
-- `templates/`: Separation of concerns by isolating HTML UI templates from business logic.
+- `gq-email.php`: bootstrap; `uninstall.php`: data removal.
+- `src/Config.php`, `src/Hooks.php`: names, settings and public hooks.
+- `src/Database/`: repositories, schema and the 1.x migration.
+- `src/Mail/`: capture, suppression and resend.
+- `src/Lifecycle/`: activation, deactivation, uninstall and the 1.x guard.
+- `src/Telemetry/`, `src/GraphQL/`, `src/Integrations/`, `src/Admin/`, `templates/`.
 
-## Configuration Constants
-
-You can customize the plugin behavior by defining these constants in your `wp-config.php`:
-
-| Constant | Default | Description |
-|----------|---------|-------------|
-| `GETQUICK_EMAIL_LOGGER_RETENTION_DAYS` | `90` | Number of days to keep logs before cleanup. |
-| `GETQUICK_EMAIL_LOGGER_GRAPHQL_ENABLED` | `true` | Toggle WPGraphQL integration. |
-| `GETQUICK_EMAIL_LOGGER_TABLE_NAME` | `getquick_email_logs` | Custom table name for logs. |
-
-## Maintenance & Debugging
-
-Located under **Settings > Email Logger > Settings**, you will find the **Debug & Maintenance** section:
-- **Reset Logs Table:** Truncates the custom table to clear all captured logs.
-- **Add 50 Dummy Logs:** Seeds the database with randomized test data to verify Discord notifications, pagination, and API responses.
-
-## License
-
-GPL-2.0-or-later
+Development, checks and releases: [AGENTS.md](AGENTS.md).
+Security: [SECURITY.md](SECURITY.md). Decisions: [docs/adr](docs/adr).

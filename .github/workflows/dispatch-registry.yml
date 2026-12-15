@@ -1,0 +1,60 @@
+name: Rebuild Composer registry
+
+# Sends `plugin_updated` to Quick-Release/getquick-registry, the same event
+# gq-config and gq-support send. Called by release.yml after a verified tag;
+# a maintainer can also re-announce an existing tag by hand. The registry
+# also rebuilds hourly, so a missed dispatch only delays a release.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Existing release tag, for example v2.0.0"
+        required: true
+        type: string
+  workflow_call:
+    inputs:
+      ref:
+        description: "Release tag"
+        required: true
+        type: string
+    secrets:
+      REGISTRY_DISPATCH_TOKEN:
+        required: true
+
+permissions: {}
+
+jobs:
+  dispatch:
+    name: Notify the private Composer registry
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Tag exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.ref }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Expected a vX.Y.Z tag, got $RELEASE_TAG."; exit 1; }
+          gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" --silent
+      # The organisation secret is the only credential, and only this step sees it.
+      - name: Dispatch plugin_updated
+        env:
+          GH_TOKEN: ${{ secrets.REGISTRY_DISPATCH_TOKEN }}
+          RELEASE_TAG: ${{ inputs.ref }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$GH_TOKEN" ]]; then
+            echo "::error::REGISTRY_DISPATCH_TOKEN is not configured or not available to this repository."
+            exit 1
+          fi
+          jq -n --arg ref "$RELEASE_TAG" \
+            '{event_type: "plugin_updated", client_payload: {package: "getquick/gq-email", ref: $ref}}' |
+            gh api --method POST repos/Quick-Release/getquick-registry/dispatches \
+              --header 'Accept: application/vnd.github+json' \
+              --header 'X-GitHub-Api-Version: 2022-11-28' \
+              --input -

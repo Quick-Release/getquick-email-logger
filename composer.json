@@ -1,20 +1,88 @@
 {
-    "name": "getquick/getquick-email-logger",
-    "description": "Persists email delivery logs in a dedicated table and exposes sent logs via WPGraphQL.",
-    "type": "wordpress-plugin",
-    "license": "GPL-2.0-or-later",
-    "autoload": {
-        "psr-4": {
-            "GetQuick\\EmailLogger\\": "src/"
-        }
-    },
-    "config": {
-        "allow-plugins": {
-            "composer/installers": true
-        }
-    },
-    "require": {
-        "php": ">=8.1",
-        "composer/installers": "^1.0 || ^2.0"
+  "name": "getquick/gq-email",
+  "description": "GQ Email: logs every email a GETQUICK Site sends, with resend, bounce suppression, Discord notifications and an administrator-only WPGraphQL field.",
+  "type": "wordpress-plugin",
+  "license": "proprietary",
+  "require": {
+    "php": ">=8.3",
+    "composer/installers": "^1.0 || ^2.0"
+  },
+  "require-dev": {
+    "friendsofphp/php-cs-fixer": "^3.0",
+    "phpstan/phpstan": "^2.0",
+    "phpunit/phpunit": "^9.6",
+    "roots/wordpress-no-content": "^7.1",
+    "szepeviktor/phpstan-wordpress": "^2.0",
+    "wp-coding-standards/wpcs": "^3.0",
+    "wp-phpunit/wp-phpunit": "^7.1",
+    "yoast/phpunit-polyfills": "^4.0"
+  },
+  "replace": {
+    "getquick/getquick-email-logger": "self.version"
+  },
+  "autoload": {
+    "psr-4": {
+      "GetQuick\\Email\\": "src/"
     }
+  },
+  "autoload-dev": {
+    "psr-4": {
+      "GetQuick\\Email\\Tests\\": "tests/"
+    }
+  },
+  "extra": {
+    "installer-name": "gq-email"
+  },
+  "archive": {
+    "exclude": [
+      "/.git",
+      "/.github",
+      "/.agents",
+      "/vendor",
+      "/node_modules",
+      "/tests",
+      "/scripts",
+      "/docs",
+      "/composer.lock",
+      "/.php-cs-fixer.dist.php",
+      "/.php-cs-fixer.cache",
+      "/.phpunit.cache",
+      "/.phpunit.result.cache",
+      "/phpstan.neon.dist",
+      "/phpcs.xml.dist",
+      "/phpunit.xml.dist",
+      "/.gitignore",
+      "/.gitattributes",
+      "/AGENTS.md"
+    ]
+  },
+  "config": {
+    "sort-packages": true,
+    "allow-plugins": {
+      "composer/installers": true,
+      "roots/wordpress-core-installer": false,
+      "dealerdirect/phpcodesniffer-composer-installer": false
+    },
+    "platform": {
+      "php": "8.3.0"
+    }
+  },
+  "scripts": {
+    "lint": "php scripts/lint.php",
+    "format": "php-cs-fixer fix --config=.php-cs-fixer.dist.php",
+    "format:check": "php-cs-fixer fix --config=.php-cs-fixer.dist.php --dry-run --diff",
+    "analyse": "phpstan analyse --no-progress --memory-limit=1G",
+    "security:check": "phpcs --standard=phpcs.xml.dist",
+    "version:check": "php scripts/check-version.php",
+    "test": "phpunit --testsuite unit",
+    "test:integration": "phpunit --testsuite integration",
+    "check": [
+      "@lint",
+      "@version:check",
+      "@format:check",
+      "@analyse",
+      "@security:check",
+      "@test"
+    ]
+  }
 }

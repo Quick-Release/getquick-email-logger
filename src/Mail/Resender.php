@@ -2,38 +2,38 @@
 
 declare(strict_types=1);
 
-namespace GetQuick\EmailLogger\Mail;
+namespace GetQuick\Email\Mail;
 
-use GetQuick\EmailLogger\Database\LogRepository;
+use GetQuick\Email\Config;
+use GetQuick\Email\Database\LogRepository;
 
 class Resender
 {
-    private LogRepository $repository;
+    public const ACTION = 'gq_email_resend_email';
 
-    public function __construct(LogRepository $repository)
+    public function __construct(private readonly LogRepository $repository)
     {
-        $this->repository = $repository;
     }
 
     public function registerHooks(): void
     {
         if (is_admin()) {
-            add_action('admin_post_getquick_email_logger_resend_email', [$this, 'handleResendAction']);
+            add_action('admin_post_' . self::ACTION, [$this, 'handleResendAction']);
         }
     }
 
     public function handleResendAction(): void
     {
         if (! current_user_can('manage_options')) {
-            wp_die('Unauthorized', 403);
+            wp_die(esc_html__('You are not allowed to do this.', 'gq-email'), 403);
         }
 
-        $logId = isset($_GET['log_id']) ? absint($_GET['log_id']) : 0;
-        check_admin_referer('getquick_email_logger_resend_email_' . $logId);
+        $logId = isset($_GET['log_id']) ? absint(wp_unslash($_GET['log_id'])) : 0; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- The nonce action includes the ID and is checked next.
+        check_admin_referer(self::ACTION . '_' . $logId);
 
         $redirectUrl = add_query_arg(
             [
-                'page' => 'getquick-email-logger',
+                'page' => Config::ADMIN_PAGE,
                 'tab' => 'logs',
             ],
             admin_url('options-general.php'),
@@ -41,22 +41,25 @@ class Resender
 
         $log = $this->repository->fetchById($logId);
         if ($log === null) {
-            wp_safe_redirect(add_query_arg('getquick_email_logger_notice', 'log_not_found', $redirectUrl));
+            wp_safe_redirect(add_query_arg(Config::NOTICE_ARG, 'log_not_found', $redirectUrl));
             exit;
         }
 
         if (! $this->canResend($log)) {
-            wp_safe_redirect(add_query_arg('getquick_email_logger_notice', 'resend_unavailable', $redirectUrl));
+            wp_safe_redirect(add_query_arg(Config::NOTICE_ARG, 'resend_unavailable', $redirectUrl));
             exit;
         }
 
         $mailArgs = $this->prepareMailArgs($log);
         $result = wp_mail($mailArgs['to'], $mailArgs['subject'], $mailArgs['message'], $mailArgs['headers']);
 
-        wp_safe_redirect(add_query_arg('getquick_email_logger_notice', $result ? 'resent' : 'resend_failed', $redirectUrl));
+        wp_safe_redirect(add_query_arg(Config::NOTICE_ARG, $result ? 'resent' : 'resend_failed', $redirectUrl));
         exit;
     }
 
+    /**
+     * @param array<string, mixed> $log
+     */
     public function canResend(array $log): bool
     {
         $recipients = $this->decodeEmailList((string) ($log['to_list_json'] ?? ''));
@@ -68,6 +71,10 @@ class Resender
         return ((string) ($log['body_text'] ?? '') !== '') || ((string) ($log['body_html'] ?? '') !== '');
     }
 
+    /**
+     * @param array<string, mixed> $log
+     * @return array{to: array<int, string>, subject: string, message: string, headers: array<int, string>}
+     */
     private function prepareMailArgs(array $log): array
     {
         $to = $this->decodeEmailList((string) ($log['to_list_json'] ?? ''));
@@ -99,6 +106,9 @@ class Resender
         ];
     }
 
+    /**
+     * @return array<int, string>
+     */
     private function decodeEmailList(string $json): array
     {
         if ($json === '') {
@@ -106,9 +116,12 @@ class Resender
         }
 
         $decoded = json_decode($json, true);
-        return is_array($decoded) ? array_map('strval', $decoded) : [];
+        return is_array($decoded) ? array_values(array_map('strval', $decoded)) : [];
     }
 
+    /**
+     * @return array<int, string>
+     */
     private function decodeHeaders(string $json): array
     {
         if ($json === '') {
@@ -122,12 +135,21 @@ class Resender
 
         $headers = [];
         foreach ($decoded as $name => $value) {
-            $headers[] = $name . ': ' . $value;
+            if (! is_string($name) || ! is_scalar($value)) {
+                continue;
+            }
+
+            // Stored headers came from the captured message; drop any line breaks.
+            $headers[] = $name . ': ' . str_replace(["\r", "\n"], '', (string) $value);
         }
 
         return $headers;
     }
 
+    /**
+     * @param array<string, mixed> $log
+     * @return array<int, string>
+     */
     private function buildHeadersFromRow(array $log): array
     {
         $headers = [];
@@ -155,6 +177,9 @@ class Resender
         return $headers;
     }
 
+    /**
+     * @param array<int, string> $headers
+     */
     private function headersContain(array $headers, string $headerName): bool
     {
         $needle = strtolower($headerName . ':');

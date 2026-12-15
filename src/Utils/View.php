@@ -2,22 +2,33 @@
 
 declare(strict_types=1);
 
-namespace GetQuick\EmailLogger\Utils;
+namespace GetQuick\Email\Utils;
 
 class View
 {
+    /**
+     * Renders `templates/<template>.php`. Templates escape everything they print.
+     *
+     * @param array<string, mixed> $args Variables the template receives.
+     */
     public static function render(string $template, array $args = []): void
     {
-        $path = dirname(__DIR__, 2) . '/templates/' . $template . '.php';
-
-        if (! file_exists($path)) {
-            if (defined('WP_DEBUG') && WP_DEBUG) {
-                trigger_error(sprintf('Template %s not found at %s', $template, $path), E_USER_WARNING);
-            }
+        if (preg_match('#^[a-z0-9-]+(/[a-z0-9-]+)*$#', $template) !== 1) {
             return;
         }
 
-        extract($args);
-        require $path;
+        $path = dirname(__DIR__, 2) . '/templates/' . $template . '.php';
+        if (! is_file($path)) {
+            if (function_exists('wp_trigger_error')) {
+                wp_trigger_error(__METHOD__, sprintf('GQ Email template %s not found.', $template), E_USER_WARNING);
+            }
+
+            return;
+        }
+
+        (static function (string $__path, array $__args): void {
+            extract($__args, EXTR_SKIP);
+            require $__path;
+        })($path, $args);
     }
 }

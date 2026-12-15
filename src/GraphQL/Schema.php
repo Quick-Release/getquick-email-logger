@@ -2,25 +2,32 @@
 
 declare(strict_types=1);
 
-namespace GetQuick\EmailLogger\GraphQL;
+namespace GetQuick\Email\GraphQL;
 
-use GetQuick\EmailLogger\Database\LogRepository;
-use GetQuick\EmailLogger\Utils\Cursor;
+use GetQuick\Email\Config;
+use GetQuick\Email\Database\LogRepository;
+use GetQuick\Email\Utils\Cursor;
 use GraphQL\Error\UserError;
 use RuntimeException;
 
+/**
+ * WPGraphQL `sentEmailLogs` for administrators.
+ *
+ * The field and type names are unchanged from getquick-email-logger 1.x so
+ * existing consumers keep working after the rename.
+ */
 class Schema
 {
-    private LogRepository $repository;
+    public const FIELD = 'sentEmailLogs';
+    public const CAPABILITY = 'manage_options';
 
-    public function __construct(LogRepository $repository)
+    public function __construct(private readonly LogRepository $repository)
     {
-        $this->repository = $repository;
     }
 
     public function registerHooks(): void
     {
-        if (GETQUICK_EMAIL_LOGGER_GRAPHQL_ENABLED === true) {
+        if (Config::bool('GRAPHQL_ENABLED', true)) {
             add_action('graphql_register_types', [$this, 'registerTypes']);
         }
     }
@@ -60,13 +67,13 @@ class Schema
             ],
         ]);
 
-        register_graphql_field('RootQuery', 'sentEmailLogs', [
-            'description' => 'Returns sent emails from the last month with cursor pagination.',
+        register_graphql_field('RootQuery', self::FIELD, [
+            'description' => 'Sent emails in the configured window (30 days by default), newest first, with cursor pagination. Administrators only.',
             'type' => 'GetQuickSentEmailLogConnection',
             'args' => [
                 'first' => [
                     'type' => 'Int',
-                    'description' => 'Number of rows to fetch. Max is controlled by GETQUICK_EMAIL_LOGGER_GRAPHQL_MAX_PAGE_SIZE.',
+                    'description' => 'Number of rows to fetch. The maximum is GQ_EMAIL_GRAPHQL_MAX_PAGE_SIZE (100 by default).',
                 ],
                 'after' => [
                     'type' => 'String',
@@ -76,113 +83,81 @@ class Schema
             'resolve' => function (mixed $root, array $args): array {
                 unset($root);
 
-                $this->assertAccess();
-
-                $maxPageSize = max(1, (int) GETQUICK_EMAIL_LOGGER_GRAPHQL_MAX_PAGE_SIZE);
-                $first = isset($args['first']) ? (int) $args['first'] : 50;
-                $first = max(1, min($first, $maxPageSize));
-
-                $windowDays = max(1, (int) GETQUICK_EMAIL_LOGGER_SENT_WINDOW_DAYS);
-                $windowStart = gmdate('Y-m-d H:i:s', time() - ($windowDays * DAY_IN_SECONDS));
-
-                $cursor = null;
-                if (isset($args['after']) && is_string($args['after']) && $args['after'] !== '') {
-                    $cursor = Cursor::decode($args['after']);
-                }
-
-                $rows = $this->querySentLastMonth($windowStart, $first + 1, $cursor);
-                $hasNextPage = count($rows) > $first;
-
-                if ($hasNextPage) {
-                    array_pop($rows);
-                }
-
-                $nodes = array_map(static function (array $row): array {
-                    $to = [];
-                    if (isset($row['to_list_json']) && is_string($row['to_list_json']) && $row['to_list_json'] !== '') {
-                        $decoded = json_decode($row['to_list_json'], true);
-                        if (is_array($decoded)) {
-                            $to = array_values(array_filter(array_map('strval', $decoded)));
-                        }
-                    }
-
-                    $createdAt = (string) ($row['created_at_utc'] ?? '');
-                    $databaseId = (int) ($row['id'] ?? 0);
-
-                    return [
-                        'id' => (string) $databaseId,
-                        'databaseId' => $databaseId,
-                        'createdAtUtc' => $createdAt,
-                        'providerMessageId' => (string) ($row['provider_message_id'] ?? ''),
-                        'subject' => (string) ($row['subject'] ?? ''),
-                        'to' => $to,
-                        'cursor' => Cursor::encode($createdAt, $databaseId),
-                    ];
-                }, $rows);
-
-                $endCursor = null;
-                if ($nodes !== []) {
-                    $lastNode = $nodes[count($nodes) - 1];
-                    $endCursor = (string) ($lastNode['cursor'] ?? '');
-                }
-
-                return [
-                    'nodes' => $nodes,
-                    'pageInfo' => [
-                        'hasNextPage' => $hasNextPage,
-                        'endCursor' => $endCursor,
-                    ],
-                ];
+                return $this->resolve($args);
             },
         ]);
     }
 
-    private function assertAccess(): void
+    /**
+     * @param array<string, mixed> $args
+     * @return array{nodes: array<int, array<string, mixed>>, pageInfo: array{hasNextPage: bool, endCursor: ?string}}
+     */
+    public function resolve(array $args): array
     {
-        if (current_user_can('manage_options')) {
+        self::assertAccess();
+
+        $maxPageSize = Config::int('GRAPHQL_MAX_PAGE_SIZE', 100, 1, 1000);
+        $first = isset($args['first']) ? (int) $args['first'] : 50;
+        $first = max(1, min($first, $maxPageSize));
+
+        $windowDays = Config::int('SENT_WINDOW_DAYS', 30, 1, 3650);
+        $windowStart = gmdate('Y-m-d H:i:s', time() - ($windowDays * DAY_IN_SECONDS));
+
+        $cursor = null;
+        if (isset($args['after']) && is_string($args['after']) && $args['after'] !== '') {
+            $cursor = Cursor::decode($args['after']);
+        }
+
+        $rows = $this->repository->fetchSent($windowStart, $first + 1, $cursor);
+        $hasNextPage = count($rows) > $first;
+        if ($hasNextPage) {
+            array_pop($rows);
+        }
+
+        $nodes = array_map(static function (array $row): array {
+            $to = [];
+            if (isset($row['to_list_json']) && is_string($row['to_list_json']) && $row['to_list_json'] !== '') {
+                $decoded = json_decode($row['to_list_json'], true);
+                if (is_array($decoded)) {
+                    $to = array_values(array_filter(array_map('strval', $decoded)));
+                }
+            }
+
+            $createdAt = (string) ($row['created_at_utc'] ?? '');
+            $databaseId = (int) ($row['id'] ?? 0);
+
+            return [
+                'id' => (string) $databaseId,
+                'databaseId' => $databaseId,
+                'createdAtUtc' => $createdAt,
+                'providerMessageId' => (string) ($row['provider_message_id'] ?? ''),
+                'subject' => (string) ($row['subject'] ?? ''),
+                'to' => $to,
+                'cursor' => Cursor::encode($createdAt, $databaseId),
+            ];
+        }, $rows);
+
+        $endCursor = $nodes === [] ? null : $nodes[count($nodes) - 1]['cursor'];
+
+        return [
+            'nodes' => $nodes,
+            'pageInfo' => [
+                'hasNextPage' => $hasNextPage,
+                'endCursor' => $endCursor,
+            ],
+        ];
+    }
+
+    public static function assertAccess(): void
+    {
+        if (current_user_can(self::CAPABILITY)) {
             return;
         }
 
         if (class_exists(UserError::class)) {
-            throw new UserError('Not authorized to query sentEmailLogs.');
+            throw new UserError(esc_html__('Not authorized to query sentEmailLogs.', 'gq-email'));
         }
 
-        throw new RuntimeException('Not authorized to query sentEmailLogs.');
-    }
-
-    private function querySentLastMonth(string $windowStart, int $limit, ?array $cursor): array
-    {
-        global $wpdb;
-
-        $table = $this->repository->getTableName();
-        $conditions = ['status = %s', 'created_at_utc >= %s'];
-        $values = ['sent', $windowStart];
-
-        if (is_array($cursor)) {
-            $conditions[] = '(created_at_utc < %s OR (created_at_utc = %s AND id < %d))';
-            $values[] = (string) ($cursor['created_at_utc'] ?? '');
-            $values[] = (string) ($cursor['created_at_utc'] ?? '');
-            $values[] = (int) ($cursor['id'] ?? 0);
-        }
-
-        $values[] = $limit;
-
-        $sql = sprintf(
-            'SELECT id, created_at_utc, provider_message_id, subject, to_list_json
-            FROM %s
-            WHERE %s
-            ORDER BY created_at_utc DESC, id DESC
-            LIMIT %%d',
-            $table,
-            implode(' AND ', $conditions),
-        );
-
-        $prepared = $wpdb->prepare($sql, $values);
-        if (! is_string($prepared)) {
-            return [];
-        }
-
-        $rows = $wpdb->get_results($prepared, ARRAY_A);
-        return is_array($rows) ? $rows : [];
+        throw new RuntimeException(esc_html__('Not authorized to query sentEmailLogs.', 'gq-email'));
     }
 }

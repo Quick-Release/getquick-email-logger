@@ -1,0 +1,69 @@
+name: Release
+
+# A release is a vX.Y.Z tag pushed by a maintainer. This workflow never
+# creates tags or GitHub releases; it verifies the tag and then asks the
+# private Composer registry to rebuild. Nothing is dispatched unless every
+# step before it passed.
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: Tag matches the plugin version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Tag points at the checked-out commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          ref_json=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG")
+          object_type=$(jq -r '.object.type' <<<"$ref_json")
+          object_sha=$(jq -r '.object.sha' <<<"$ref_json")
+          if [[ "$object_type" == "tag" ]]; then
+            object_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$object_sha" --jq '.object.sha')
+          elif [[ "$object_type" != "commit" ]]; then
+            echo "::error::$TAG is a $object_type, not a tag on a commit."
+            exit 1
+          fi
+          if [[ "$object_sha" != "$GITHUB_SHA" ]]; then
+            echo "::error::Tag $TAG points at $object_sha, but this run checked out $GITHUB_SHA."
+            exit 1
+          fi
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: "8.4"
+          coverage: none
+      # Plugin header, GQ_EMAIL_VERSION, newest CHANGELOG release and the tag must all agree.
+      - name: Versions agree with the tag
+        run: php scripts/check-version.php --expected-version="$TAG"
+
+  checks:
+    name: Checks on the tagged commit
+    needs: version
+    uses: ./.github/workflows/checks.yml
+
+  dispatch-registry:
+    name: Rebuild the Composer registry
+    needs: [version, checks]
+    uses: ./.github/workflows/dispatch-registry.yml
+    with:
+      ref: ${{ github.ref_name }}
+    secrets:
+      REGISTRY_DISPATCH_TOKEN: ${{ secrets.REGISTRY_DISPATCH_TOKEN }}

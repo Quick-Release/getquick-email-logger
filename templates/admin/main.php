@@ -1,14 +1,20 @@
 <?php
 /**
- * Main admin page template.
+ * Main admin page.
  *
- * @var string $currentTab
- * @var array  $tabs
- * @var string $title
- * @var array  $notices
+ * @var string                                $title
+ * @var string                                $currentTab
+ * @var string                                $subTab
+ * @var array<string, string>                 $tabs
+ * @var array<string, string>                 $settingsSubTabs
+ * @var array{0: string, 1: string}|null      $notice
+ * @var array<string, mixed>                  $tabArgs
  */
 
 declare(strict_types=1);
+
+use GetQuick\Email\Admin\AdminManager;
+use GetQuick\Email\Utils\View;
 
 if (! defined('ABSPATH')) {
     exit;
@@ -19,48 +25,22 @@ if (! defined('ABSPATH')) {
 
     <nav class="nav-tab-wrapper">
         <?php foreach ($tabs as $tab => $label) : ?>
-            <?php
-            $url = add_query_arg(
-                [
-                    'page' => 'getquick-email-logger',
-                    'tab' => $tab,
-                ],
-                admin_url('options-general.php')
-            );
-            $className = $currentTab === $tab ? 'nav-tab nav-tab-active' : 'nav-tab';
-            ?>
-            <a href="<?php echo esc_url($url); ?>" class="<?php echo esc_attr($className); ?>"><?php echo esc_html($label); ?></a>
+            <a href="<?php echo esc_url(AdminManager::pageUrl(['tab' => $tab])); ?>" class="<?php echo esc_attr($currentTab === $tab ? 'nav-tab nav-tab-active' : 'nav-tab'); ?>"><?php echo esc_html($label); ?></a>
         <?php endforeach; ?>
     </nav>
 
-    <?php if (isset($_GET['getquick_email_logger_notice'])) : ?>
-        <?php
-        $noticeKey = sanitize_key((string) $_GET['getquick_email_logger_notice']);
-        if (isset($notices[$noticeKey])) :
-            [$className, $message] = $notices[$noticeKey];
-            ?>
-            <div class="<?php echo esc_attr($className); ?>"><p><?php echo esc_html($message); ?></p></div>
-        <?php endif; ?>
+    <?php if (is_array($notice)) : ?>
+        <div class="<?php echo esc_attr($notice[0]); ?>"><p><?php echo esc_html($notice[1]); ?></p></div>
     <?php endif; ?>
 
-    <div class="getquick-email-logger-content" style="margin-top: 20px;">
+    <div class="gq-email-content" style="margin-top: 20px;">
         <?php if ($currentTab === 'settings') : ?>
             <ul class="subsubsub">
-                <?php
-                $i = 0;
-                $count = count($settingsSubTabs);
-                foreach ($settingsSubTabs as $tabId => $label) :
-                    $i++;
-                    $url = add_query_arg([
-                        'page' => 'getquick-email-logger',
-                        'tab' => 'settings',
-                        'subtab' => $tabId,
-                    ], admin_url('options-general.php'));
-                    $currentClass = ($subTab === $tabId) ? 'current' : '';
-                    ?>
+                <?php $last = array_key_last($settingsSubTabs); ?>
+                <?php foreach ($settingsSubTabs as $tabId => $label) : ?>
                     <li>
-                        <a href="<?php echo esc_url($url); ?>" class="<?php echo esc_attr($currentClass); ?>"><?php echo esc_html($label); ?></a>
-                        <?php if ($i < $count) echo ' | '; ?>
+                        <a href="<?php echo esc_url(AdminManager::pageUrl(['tab' => 'settings', 'subtab' => $tabId])); ?>" class="<?php echo esc_attr($subTab === $tabId ? 'current' : ''); ?>"><?php echo esc_html($label); ?></a>
+                        <?php if ($tabId !== $last) : ?> | <?php endif; ?>
                     </li>
                 <?php endforeach; ?>
             </ul>
@@ -68,21 +48,12 @@ if (! defined('ABSPATH')) {
         <?php endif; ?>
 
         <?php
-        switch ($currentTab) {
-            case 'settings':
-                if ($subTab === 'spam-domains') {
-                    \GetQuick\EmailLogger\Utils\View::render('admin/tabs/spam-domains');
-                } else {
-                    \GetQuick\EmailLogger\Utils\View::render('admin/tabs/settings');
-                }
-                break;
-            case 'test-email':
-                \GetQuick\EmailLogger\Utils\View::render('admin/tabs/test-email');
-                break;
-            case 'logs':
-            default:
-                \GetQuick\EmailLogger\Utils\View::render('admin/tabs/logs', $tabArgs ?? []);
-                break;
+        if ($currentTab === 'settings') {
+            View::render($subTab === 'spam-domains' ? 'admin/tabs/spam-domains' : 'admin/tabs/settings', $tabArgs);
+        } elseif ($currentTab === 'test-email') {
+            View::render('admin/tabs/test-email', $tabArgs);
+        } else {
+            View::render('admin/tabs/logs', $tabArgs);
         }
         ?>
     </div>

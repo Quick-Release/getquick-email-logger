@@ -1,8 +1,13 @@
-# Archive exclusions for Composer packages
-.gitignore export-ignore
-.gitattributes export-ignore
-GEMINI.md export-ignore
-email-logs-implementation-todo.md export-ignore
-# Keep composer.json for site-wide detection
-# composer.json export-ignore
-composer.lock export-ignore
+# Kept out of `git archive` and Composer dist archives (see composer.json "archive").
+/.github export-ignore
+/.gitignore export-ignore
+/.gitattributes export-ignore
+/.php-cs-fixer.dist.php export-ignore
+/phpcs.xml.dist export-ignore
+/phpstan.neon.dist export-ignore
+/phpunit.xml.dist export-ignore
+/composer.lock export-ignore
+/tests export-ignore
+/scripts export-ignore
+/docs export-ignore
+/AGENTS.md export-ignore
