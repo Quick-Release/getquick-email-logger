@@ -2,18 +2,39 @@
 
 declare(strict_types=1);
 
-namespace GetQuick\EmailLogger\Admin;
+namespace GetQuick\Email\Admin;
 
-use GetQuick\EmailLogger\Database\LogRepository;
-use GetQuick\EmailLogger\Utils\View;
+use GetQuick\Email\Config;
+use GetQuick\Email\Database\LogRepository;
+use GetQuick\Email\Integrations\DiscordService;
+use GetQuick\Email\Mail\Resender;
+use GetQuick\Email\Mail\Suppression;
+use GetQuick\Email\Utils\View;
 
 class AdminManager
 {
-    private LogRepository $repository;
+    public const CAPABILITY = 'manage_options';
 
-    public function __construct(LogRepository $repository)
+    public const ACTION_TEST_EMAIL = 'gq_email_send_test_email';
+    public const ACTION_RESET_LOGS = 'gq_email_reset_logs';
+    public const ACTION_SEED_LOGS = 'gq_email_seed_logs';
+
+    public const SETTINGS_GROUP_DISCORD = 'gq_email_discord';
+    public const SETTINGS_GROUP_BLOCKED_DOMAINS = 'gq_email_blocked_domains';
+
+    private const LEGACY_PAGE = 'getquick-email-logger';
+    private const PER_PAGE = 25;
+
+    public function __construct(private readonly LogRepository $repository)
     {
-        $this->repository = $repository;
+    }
+
+    /**
+     * Dummy-log seeding exists only on local and development environments.
+     */
+    public static function devToolsEnabled(): bool
+    {
+        return in_array(wp_get_environment_type(), ['local', 'development'], true);
     }
 
     public function registerHooks(): void
@@ -24,60 +45,73 @@ class AdminManager
 
         add_action('admin_menu', [$this, 'addMenuPages']);
         add_action('admin_init', [$this, 'registerSettings']);
-        add_action('admin_post_getquick_email_logger_send_test_email', [$this, 'handleTestEmail']);
-        add_action('admin_post_getquick_email_logger_reset_logs', [$this, 'handleResetLogs']);
-        add_action('admin_post_getquick_email_logger_seed_logs', [$this, 'handleSeedLogs']);
+        add_action('admin_init', [$this, 'redirectLegacyPage']);
+        add_action('admin_post_' . self::ACTION_TEST_EMAIL, [$this, 'handleTestEmail']);
+        add_action('admin_post_' . self::ACTION_RESET_LOGS, [$this, 'handleResetLogs']);
+
+        if (self::devToolsEnabled()) {
+            add_action('admin_post_' . self::ACTION_SEED_LOGS, [$this, 'handleSeedLogs']);
+        }
     }
 
     public function addMenuPages(): void
     {
         add_options_page(
-            'GetQuick Email Logger',
-            'Email Logger',
-            'manage_options',
-            'getquick-email-logger',
+            __('GQ Email', 'gq-email'),
+            __('GQ Email', 'gq-email'),
+            self::CAPABILITY,
+            Config::ADMIN_PAGE,
             [$this, 'renderAdminPage']
         );
     }
 
+    /**
+     * Sends bookmarks of the 1.x screen to the current one.
+     */
+    public function redirectLegacyPage(): void
+    {
+        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only redirect between two admin screens.
+        $page = isset($_GET['page']) ? sanitize_key(wp_unslash((string) $_GET['page'])) : '';
+        if ($page !== self::LEGACY_PAGE || ! current_user_can(self::CAPABILITY)) {
+            return;
+        }
+
+        wp_safe_redirect(self::pageUrl());
+        exit;
+    }
+
     public function registerSettings(): void
     {
-        register_setting(
-            'getquick_email_logger_discord',
-            'getquick_email_logger_discord_settings',
-            [
-                'sanitize_callback' => 'getquick_email_logger_discord_sanitize_settings',
-                'default' => [],
-            ]
-        );
+        register_setting(self::SETTINGS_GROUP_DISCORD, Config::OPTION_DISCORD, [
+            'type' => 'object',
+            'sanitize_callback' => [DiscordService::class, 'sanitizeSettings'],
+            'default' => [],
+        ]);
 
-        register_setting(
-            'getquick_email_logger_blocked_domains',
-            'getquick_email_logger_blocked_domains',
-            [
-                'sanitize_callback' => [$this, 'sanitizeBlockedDomains'],
-                'default' => '',
-            ]
-        );
+        register_setting(self::SETTINGS_GROUP_BLOCKED_DOMAINS, Config::OPTION_BLOCKED_DOMAINS, [
+            'type' => 'string',
+            'sanitize_callback' => [Suppression::class, 'sanitizeBlockedDomains'],
+            'default' => '',
+        ]);
 
         add_settings_section(
-            'getquick_email_logger_discord_main',
-            'Discord Logging Settings',
+            'gq_email_discord_main',
+            __('Discord notifications', 'gq-email'),
             static function (): void {
-                echo '<p>Control when email logs are sent to Discord and configure the webhook.</p>';
+                echo '<p>' . esc_html__('Choose when email logs are posted to Discord, and configure the webhook.', 'gq-email') . '</p>';
             },
-            'getquick-email-logger'
+            Config::ADMIN_PAGE
         );
 
         $fields = [
-            'enabled' => ['label' => 'Enable Discord logs', 'type' => 'checkbox', 'text' => 'Send email logs to Discord'],
-            'webhook_url' => ['label' => 'Webhook URL', 'type' => 'text', 'placeholder' => 'https://discord.com/api/webhooks/...'],
-            'username' => ['label' => 'Bot username', 'type' => 'text', 'placeholder' => 'GetQuick Mail Bot'],
-            'notify_sent' => ['label' => 'Notify for sent emails', 'type' => 'checkbox', 'text' => 'Post successful sends'],
-            'notify_failed' => ['label' => 'Notify for failed emails', 'type' => 'checkbox', 'text' => 'Post failures'],
-            'include_subject' => ['label' => 'Include subject', 'type' => 'checkbox', 'text' => 'Include email subject in messages'],
-            'include_recipients' => ['label' => 'Include recipients', 'type' => 'checkbox', 'text' => 'Include recipients in messages'],
-            'timeout_seconds' => ['label' => 'Request timeout (seconds)', 'type' => 'number', 'min' => 1, 'max' => 15],
+            'enabled' => ['label' => __('Enable Discord logs', 'gq-email'), 'type' => 'checkbox', 'text' => __('Send email logs to Discord', 'gq-email')],
+            'webhook_url' => ['label' => __('Webhook URL', 'gq-email'), 'type' => 'text', 'placeholder' => 'https://discord.com/api/webhooks/...'],
+            'username' => ['label' => __('Bot username', 'gq-email'), 'type' => 'text', 'placeholder' => 'GQ Email'],
+            'notify_sent' => ['label' => __('Notify for sent emails', 'gq-email'), 'type' => 'checkbox', 'text' => __('Post successful sends', 'gq-email')],
+            'notify_failed' => ['label' => __('Notify for failed emails', 'gq-email'), 'type' => 'checkbox', 'text' => __('Post failures', 'gq-email')],
+            'include_subject' => ['label' => __('Include subject', 'gq-email'), 'type' => 'checkbox', 'text' => __('Include the email subject in messages', 'gq-email')],
+            'include_recipients' => ['label' => __('Include recipients', 'gq-email'), 'type' => 'checkbox', 'text' => __('Include recipients in messages', 'gq-email')],
+            'timeout_seconds' => ['label' => __('Request timeout (seconds)', 'gq-email'), 'type' => 'number', 'min' => 1, 'max' => 15],
         ];
 
         foreach ($fields as $id => $args) {
@@ -85,67 +119,49 @@ class AdminManager
                 $id,
                 $args['label'],
                 [$this, 'renderSettingField'],
-                'getquick-email-logger',
-                'getquick_email_logger_discord_main',
+                Config::ADMIN_PAGE,
+                'gq_email_discord_main',
                 array_merge(['id' => $id], $args)
             );
         }
     }
 
-    public function sanitizeBlockedDomains(mixed $input): string
-    {
-        if (! is_string($input)) {
-            return '';
-        }
-
-        $lines = explode("\n", str_replace("\r\n", "\n", $input));
-        $domains = [];
-
-        foreach ($lines as $line) {
-            $domain = strtolower(trim($line));
-            if ($domain === '') {
-                continue;
-            }
-            // Basic domain validation
-            if (preg_match('/^[a-z0-9.-]+\.[a-z]{2,}$/', $domain)) {
-                $domains[] = $domain;
-            }
-        }
-
-        return implode("\n", array_unique($domains));
-    }
-
+    /**
+     * @param array<string, mixed> $args
+     */
     public function renderSettingField(array $args): void
     {
-        $settings = get_option('getquick_email_logger_discord_settings', []);
-        $id = $args['id'];
+        $settings = get_option(Config::OPTION_DISCORD, []);
+        $settings = is_array($settings) ? $settings : [];
+        $id = (string) $args['id'];
         $value = $settings[$id] ?? '';
+        $name = Config::OPTION_DISCORD . '[' . $id . ']';
 
         switch ($args['type']) {
             case 'checkbox':
                 printf(
-                    '<label><input type="checkbox" name="getquick_email_logger_discord_settings[%1$s]" value="1" %2$s> %3$s</label>',
-                    esc_attr($id),
-                    checked($value, '1', false),
-                    esc_html($args['text'] ?? '')
+                    '<label><input type="checkbox" name="%1$s" value="1" %2$s> %3$s</label>',
+                    esc_attr($name),
+                    checked((bool) $value, true, false),
+                    esc_html((string) ($args['text'] ?? ''))
                 );
                 break;
             case 'number':
                 printf(
-                    '<input type="number" name="getquick_email_logger_discord_settings[%1$s]" value="%2$s" min="%3$d" max="%4$d" step="1">',
-                    esc_attr($id),
+                    '<input type="number" name="%1$s" value="%2$s" min="%3$d" max="%4$d" step="1">',
+                    esc_attr($name),
                     esc_attr((string) $value),
-                    $args['min'] ?? 1,
-                    $args['max'] ?? 100
+                    absint($args['min'] ?? 1),
+                    absint($args['max'] ?? 100)
                 );
                 break;
             case 'text':
             default:
                 printf(
-                    '<input type="text" class="regular-text" name="getquick_email_logger_discord_settings[%1$s]" value="%2$s" placeholder="%3$s">',
-                    esc_attr($id),
+                    '<input type="text" class="regular-text" name="%1$s" value="%2$s" placeholder="%3$s">',
+                    esc_attr($name),
                     esc_attr((string) $value),
-                    esc_attr($args['placeholder'] ?? '')
+                    esc_attr((string) ($args['placeholder'] ?? ''))
                 );
                 break;
         }
@@ -153,82 +169,103 @@ class AdminManager
 
     public function renderAdminPage(): void
     {
-        if (! current_user_can('manage_options')) {
+        if (! current_user_can(self::CAPABILITY)) {
             return;
         }
 
-        $currentTab = isset($_GET['tab']) ? sanitize_key((string) $_GET['tab']) : 'logs';
+        // phpcs:disable WordPress.Security.NonceVerification.Recommended -- Read-only tab, page and notice selection.
+        $currentTab = isset($_GET['tab']) ? sanitize_key(wp_unslash((string) $_GET['tab'])) : 'logs';
+        $subTab = isset($_GET['subtab']) ? sanitize_key(wp_unslash((string) $_GET['subtab'])) : 'general';
+        $currentPage = isset($_GET['paged']) ? max(1, absint(wp_unslash($_GET['paged']))) : 1;
+        $noticeKey = isset($_GET[Config::NOTICE_ARG]) ? sanitize_key(wp_unslash((string) $_GET[Config::NOTICE_ARG])) : '';
+        // phpcs:enable WordPress.Security.NonceVerification.Recommended
+
         if (! in_array($currentTab, ['logs', 'settings', 'test-email'], true)) {
             $currentTab = 'logs';
         }
 
-        $subTab = '';
-        if ($currentTab === 'settings') {
-            $subTab = isset($_GET['subtab']) ? sanitize_key((string) $_GET['subtab']) : 'general';
-            if (! in_array($subTab, ['general', 'spam-domains'], true)) {
-                $subTab = 'general';
-            }
+        if (! in_array($subTab, ['general', 'spam-domains'], true)) {
+            $subTab = 'general';
         }
 
         $tabArgs = [];
         if ($currentTab === 'logs') {
-            $currentPage = isset($_GET['paged']) ? max(1, absint($_GET['paged'])) : 1;
-            $perPage = 25;
             $tabArgs = [
-                'logs' => $this->repository->fetchLogs($currentPage, $perPage),
+                'logs' => $this->repository->fetchLogs($currentPage, self::PER_PAGE),
                 'currentPage' => $currentPage,
-                'totalPages' => max(1, (int) ceil($this->repository->countLogs() / $perPage)),
+                'totalPages' => max(1, (int) ceil($this->repository->countLogs() / self::PER_PAGE)),
+                'resendAction' => Resender::ACTION,
+            ];
+        } elseif ($currentTab === 'settings') {
+            $tabArgs = [
+                'devToolsEnabled' => self::devToolsEnabled(),
+                'blockedDomains' => (string) get_option(Config::OPTION_BLOCKED_DOMAINS, ''),
+            ];
+        } else {
+            $defaultRecipient = get_option('admin_email');
+            $tabArgs = [
+                'defaultRecipient' => is_string($defaultRecipient) ? $defaultRecipient : '',
+                'defaultSubject' => self::getTestEmailDefaultSubject(),
+                'defaultMessage' => self::getTestEmailDefaultMessage(),
             ];
         }
 
+        $notices = $this->notices();
+
         View::render('admin/main', [
-            'title' => 'GetQuick Email Logger',
+            'title' => __('GQ Email', 'gq-email'),
             'currentTab' => $currentTab,
             'subTab' => $subTab,
             'tabs' => [
-                'logs' => 'Logs',
-                'test-email' => 'Test email',
-                'settings' => 'Settings',
+                'logs' => __('Logs', 'gq-email'),
+                'test-email' => __('Test email', 'gq-email'),
+                'settings' => __('Settings', 'gq-email'),
             ],
             'settingsSubTabs' => [
-                'general' => 'General',
-                'spam-domains' => 'Block known spam domains',
+                'general' => __('General', 'gq-email'),
+                'spam-domains' => __('Blocked domains', 'gq-email'),
             ],
-            'notices' => [
-                'resent' => ['updated notice', 'Email resent successfully.'],
-                'resend_failed' => ['notice notice-error', 'Email resend failed. Check the mail configuration and try again.'],
-                'resend_unavailable' => ['notice notice-warning', 'This log entry does not have enough stored payload to resend.'],
-                'log_not_found' => ['notice notice-error', 'The requested log entry was not found.'],
-                'invalid_test_email' => ['notice notice-error', 'Please enter a valid email address for the test email.'],
-                'test_email_sent' => ['updated notice', 'Test email sent successfully.'],
-                'test_email_failed' => ['notice notice-error', 'Test email failed to send. Check the mail configuration and try again.'],
-                'logs_reset' => ['updated notice', 'Email logs table has been cleared.'],
-                'logs_seeded' => ['updated notice', '50 dummy email logs have been added to the database.'],
-            ],
+            'notice' => $notices[$noticeKey] ?? null,
             'tabArgs' => $tabArgs,
         ]);
     }
 
+    /**
+     * @return array<string, array{0: string, 1: string}>
+     */
+    private function notices(): array
+    {
+        return [
+            'resent' => ['notice notice-success', __('Email resent.', 'gq-email')],
+            'resend_failed' => ['notice notice-error', __('The email could not be resent. Check the mail configuration and try again.', 'gq-email')],
+            'resend_unavailable' => ['notice notice-warning', __('This log entry does not store enough of the message to resend it.', 'gq-email')],
+            'log_not_found' => ['notice notice-error', __('The log entry was not found.', 'gq-email')],
+            'invalid_test_email' => ['notice notice-error', __('Enter a valid email address for the test email.', 'gq-email')],
+            'test_email_sent' => ['notice notice-success', __('Test email sent.', 'gq-email')],
+            'test_email_failed' => ['notice notice-error', __('The test email could not be sent. Check the mail configuration and try again.', 'gq-email')],
+            'logs_reset' => ['notice notice-success', __('All email logs were deleted.', 'gq-email')],
+            'logs_seeded' => ['notice notice-success', __('50 dummy email logs were added.', 'gq-email')],
+        ];
+    }
+
+    /**
+     * @param array<string, string> $args
+     */
+    public static function pageUrl(array $args = []): string
+    {
+        return add_query_arg(array_merge(['page' => Config::ADMIN_PAGE], $args), admin_url('options-general.php'));
+    }
+
     public function handleTestEmail(): void
     {
-        if (! current_user_can('manage_options')) {
-            wp_die('Unauthorized', 403);
-        }
+        $this->authorize();
+        check_admin_referer(self::ACTION_TEST_EMAIL);
 
-        check_admin_referer('getquick_email_logger_send_test_email');
-
-        $redirectUrl = add_query_arg(
-            [
-                'page' => 'getquick-email-logger',
-                'tab' => 'test-email',
-            ],
-            admin_url('options-general.php')
-        );
+        $redirectUrl = self::pageUrl(['tab' => 'test-email']);
 
         $recipient = isset($_POST['to']) ? sanitize_email(wp_unslash((string) $_POST['to'])) : '';
         if ($recipient === '' || ! is_email($recipient)) {
-            wp_safe_redirect(add_query_arg('getquick_email_logger_notice', 'invalid_test_email', $redirectUrl));
-            exit;
+            $this->redirect($redirectUrl, 'invalid_test_email');
         }
 
         $subject = isset($_POST['subject']) ? sanitize_text_field(wp_unslash((string) $_POST['subject'])) : self::getTestEmailDefaultSubject();
@@ -236,106 +273,92 @@ class AdminManager
 
         $result = wp_mail($recipient, $subject, $message);
 
-        wp_safe_redirect(add_query_arg('getquick_email_logger_notice', $result ? 'test_email_sent' : 'test_email_failed', $redirectUrl));
-        exit;
+        $this->redirect($redirectUrl, $result ? 'test_email_sent' : 'test_email_failed');
     }
 
     public function handleResetLogs(): void
     {
-        if (! current_user_can('manage_options')) {
-            wp_die('Unauthorized', 403);
-        }
-
-        check_admin_referer('getquick_email_logger_reset_logs');
+        $this->authorize();
+        check_admin_referer(self::ACTION_RESET_LOGS);
 
         $this->repository->truncate();
 
-        $redirectUrl = add_query_arg(
-            [
-                'page' => 'getquick-email-logger',
-                'tab' => 'settings',
-                'getquick_email_logger_notice' => 'logs_reset',
-            ],
-            admin_url('options-general.php')
-        );
-
-        wp_safe_redirect($redirectUrl);
-        exit;
+        $this->redirect(self::pageUrl(['tab' => 'settings']), 'logs_reset');
     }
 
     public function handleSeedLogs(): void
     {
-        if (! current_user_can('manage_options')) {
-            wp_die('Unauthorized', 403);
+        if (! self::devToolsEnabled()) {
+            wp_die(esc_html__('Dummy logs can only be added on local and development environments.', 'gq-email'), 403);
         }
 
-        check_admin_referer('getquick_email_logger_seed_logs');
+        $this->authorize();
+        check_admin_referer(self::ACTION_SEED_LOGS);
 
-        $domains = ['example.com', 'test.com', 'getquick.io', 'wp.org'];
-        $subjects = [
-            'Order confirmation #',
-            'Welcome to our newsletter',
-            'Password reset request',
-            'Account verification',
-            'Daily digest for ',
-            'System alert: ',
-        ];
+        $this->seed(50);
+
+        $this->redirect(self::pageUrl(['tab' => 'settings']), 'logs_seeded');
+    }
+
+    /**
+     * Inserts `$count` random dummy logs, for local and development testing.
+     */
+    public function seed(int $count): void
+    {
+        $domains = ['example.com', 'example.net', 'example.org'];
+        $subjects = ['Order confirmation #', 'Welcome to our newsletter', 'Password reset request', 'Account verification', 'Daily digest for ', 'System alert: '];
         $statuses = ['sent', 'failed'];
         $providers = ['ses', 'wp_mail'];
 
-        for ($i = 1; $i <= 50; $i++) {
+        for ($i = 1; $i <= $count; $i++) {
             $status = $statuses[array_rand($statuses)];
             $provider = $providers[array_rand($providers)];
-            $email = 'user' . $i . '@' . $domains[array_rand($domains)];
-            $subject = $subjects[array_rand($subjects)] . ($i + 100);
-            
-            $event = [
-                'created_at_utc' => gmdate('Y-m-d H:i:s', time() - (rand(0, 86400 * 30))),
+
+            $this->repository->insert([
+                'created_at_utc' => gmdate('Y-m-d H:i:s', time() - wp_rand(0, 86400 * 30)),
                 'status' => $status,
                 'provider' => $provider,
                 'provider_message_id' => $provider === 'ses' ? 'ses-' . wp_generate_password(16, false) : '',
-                'subject' => $subject,
-                'to' => [$email],
-                'from_email' => 'noreply@getquick.io',
-                'reply_to' => '',
-                'cc' => [],
-                'bcc' => [],
-                'headers' => ['From' => 'noreply@getquick.io'],
-                'body_text' => "This is a dummy email body for testing. Seed #$i",
-                'body_html' => "<p>This is a dummy <strong>HTML</strong> email body for testing. Seed #$i</p>",
+                'subject' => $subjects[array_rand($subjects)] . ($i + 100),
+                'to' => ['user' . $i . '@' . $domains[array_rand($domains)]],
+                'from_email' => 'noreply@example.com',
+                'headers' => ['From' => 'noreply@example.com'],
+                'body_text' => "This is a dummy email body for testing. Seed #{$i}",
+                'body_html' => "<p>This is a dummy <strong>HTML</strong> email body for testing. Seed #{$i}</p>",
                 'error_code' => $status === 'failed' ? 'connection_timeout' : '',
                 'error_message' => $status === 'failed' ? 'Failed to connect to the mail server.' : '',
                 'client_ref' => 'seed-' . $i,
                 'context' => ['is_seed' => true],
-            ];
-
-            $this->repository->insert($event);
+            ]);
         }
-
-        $redirectUrl = add_query_arg(
-            [
-                'page' => 'getquick-email-logger',
-                'tab' => 'settings',
-                'getquick_email_logger_notice' => 'logs_seeded',
-            ],
-            admin_url('options-general.php')
-        );
-
-        wp_safe_redirect($redirectUrl);
-        exit;
     }
 
     public static function getTestEmailDefaultSubject(): string
     {
-        return sprintf('Test email from %s', wp_specialchars_decode(get_bloginfo('name'), ENT_QUOTES));
+        /* translators: %s: Site name. */
+        return sprintf(__('Test email from %s', 'gq-email'), wp_specialchars_decode(get_bloginfo('name'), ENT_QUOTES));
     }
 
     public static function getTestEmailDefaultMessage(): string
     {
         return sprintf(
-            "This is a test email sent from %s.\n\nSent at: %s UTC\nEnvironment check: if you received this email, the current wp_mail() setup is working.",
+            /* translators: 1: Site name, 2: UTC date and time. */
+            __("This is a test email sent from %1\$s.\n\nSent at: %2\$s UTC\nIf you received this email, the current wp_mail() setup is working.", 'gq-email'),
             wp_specialchars_decode(get_bloginfo('name'), ENT_QUOTES),
             gmdate('Y-m-d H:i:s')
         );
+    }
+
+    private function authorize(): void
+    {
+        if (! current_user_can(self::CAPABILITY)) {
+            wp_die(esc_html__('You are not allowed to do this.', 'gq-email'), 403);
+        }
+    }
+
+    private function redirect(string $url, string $notice): never
+    {
+        wp_safe_redirect(add_query_arg(Config::NOTICE_ARG, $notice, $url));
+        exit;
     }
 }

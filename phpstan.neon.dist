@@ -1,0 +1,15 @@
+includes:
+    - vendor/szepeviktor/phpstan-wordpress/extension.neon
+
+parameters:
+    level: 6
+    phpVersion: 80300
+    paths:
+        - gq-email.php
+        - uninstall.php
+        - src
+        - templates
+    tmpDir: vendor/phpstan-cache
+    # WordPress results (options, wpdb rows, filters) are validated at runtime,
+    # not guaranteed by their PHPDoc.
+    treatPhpDocTypesAsCertain: false

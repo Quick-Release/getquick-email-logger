@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace GetQuick\EmailLogger\Utils;
+namespace GetQuick\Email\Utils;
 
 class Cursor
 {
@@ -11,6 +11,9 @@ class Cursor
         return base64_encode($createdAtUtc . '|' . $id);
     }
 
+    /**
+     * @return array{created_at_utc: string, id: int}|null
+     */
     public static function decode(string $cursor): ?array
     {
         $decoded = base64_decode($cursor, true);
@@ -23,7 +26,7 @@ class Cursor
             return null;
         }
 
-        if (! ctype_digit($parts[1])) {
+        if (! ctype_digit($parts[1]) || preg_match('/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/', $parts[0]) !== 1) {
             return null;
         }
 

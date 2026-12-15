@@ -2,35 +2,28 @@
 
 declare(strict_types=1);
 
-namespace GetQuick\EmailLogger\Mail;
+namespace GetQuick\Email\Mail;
 
-use GetQuick\EmailLogger\Database\BounceRepository;
-use GetQuick\EmailLogger\Utils\Normalizer;
+use GetQuick\Email\Config;
+use GetQuick\Email\Database\BounceRepository;
+use GetQuick\Email\Telemetry\Metrics;
+use GetQuick\Email\Utils\Normalizer;
 
 class Suppression
 {
-    private BounceRepository $bounceRepository;
-
-    public function __construct(BounceRepository $bounceRepository)
+    public function __construct(private readonly BounceRepository $bounceRepository)
     {
-        $this->bounceRepository = $bounceRepository;
     }
 
     public function registerHooks(): void
     {
-        // pre_wp_mail allows us to short-circuit wp_mail()
+        // pre_wp_mail short-circuits wp_mail() when it returns anything but null.
         add_filter('pre_wp_mail', [$this, 'filterMailBeforeSend'], 10, 2);
     }
 
     /**
-     * @param null|bool $return Returning anything but null short-circuits wp_mail()
-     * @param array $atts {
-     *     @type string|string[] $to
-     *     @type string          $subject
-     *     @type string          $message
-     *     @type string|string[] $headers
-     *     @type string|string[] $attachments
-     * }
+     * @param null|bool $return Returning anything but null short-circuits wp_mail().
+     * @param array<string, mixed> $atts
      */
     public function filterMailBeforeSend(?bool $return, array $atts): ?bool
     {
@@ -49,7 +42,7 @@ class Suppression
             return null;
         }
 
-        $blockedDomains = $this->getBlockedDomains();
+        $blockedDomains = self::blockedDomains();
 
         $suppressed = [];
         $reason = 'recipient_suppressed';
@@ -72,14 +65,19 @@ class Suppression
             return null;
         }
 
+        Metrics::message('suppressed', 'local');
+        Metrics::suppression($reason);
         $this->logSuppression($atts, $suppressed, $reason);
 
         return false;
     }
 
-    private function getBlockedDomains(): array
+    /**
+     * @return array<int, string>
+     */
+    public static function blockedDomains(): array
     {
-        $raw = get_option('getquick_email_logger_blocked_domains', '');
+        $raw = get_option(Config::OPTION_BLOCKED_DOMAINS, '');
         if (! is_string($raw) || $raw === '') {
             return [];
         }
@@ -90,14 +88,38 @@ class Suppression
         ))));
     }
 
-    private function logSuppression(array $atts, array $suppressed, string $reason): void
+    /**
+     * Sanitizes the blocked-domains setting: one valid domain per line.
+     */
+    public static function sanitizeBlockedDomains(mixed $input): string
     {
-        $errorMessage = 'Email was not sent because the recipient is in the suppression list.';
-        if ($reason === 'domain_blocked') {
-            $errorMessage = 'Email was not sent because the recipient domain is blacklisted.';
+        if (! is_string($input)) {
+            return '';
         }
 
-        $event = [
+        $domains = [];
+        foreach (explode("\n", str_replace("\r\n", "\n", $input)) as $line) {
+            $domain = strtolower(trim($line));
+            if ($domain !== '' && preg_match('/^[a-z0-9.-]+\.[a-z]{2,}$/', $domain) === 1) {
+                $domains[] = $domain;
+            }
+        }
+
+        return implode("\n", array_unique($domains));
+    }
+
+    /**
+     * @param array<string, mixed> $atts
+     * @param array<int, string> $suppressed
+     */
+    private function logSuppression(array $atts, array $suppressed, string $reason): void
+    {
+        $errorMessage = $reason === 'domain_blocked'
+            ? 'Email was not sent because the recipient domain is blocked.'
+            : 'Email was not sent because the recipient is in the suppression list.';
+
+        // Written now, not queued: wp_mail() has already been short-circuited.
+        do_action(Config::ASYNC_ACTION, [
             'created_at_utc' => gmdate('Y-m-d H:i:s'),
             'status' => 'suppressed',
             'provider' => 'local',
@@ -106,12 +128,6 @@ class Suppression
             'error_code' => $reason,
             'error_message' => $errorMessage,
             'context' => ['suppressed_emails' => $suppressed],
-        ];
-
-        $asyncAction = defined('GETQUICK_EMAIL_LOGGER_ASYNC_ACTION')
-            ? (string) constant('GETQUICK_EMAIL_LOGGER_ASYNC_ACTION')
-            : 'getquick_email_logger_write_event';
-
-        do_action($asyncAction, $event);
+        ]);
     }
 }

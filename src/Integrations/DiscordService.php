@@ -2,17 +2,21 @@
 
 declare(strict_types=1);
 
-namespace GetQuick\EmailLogger\Integrations;
+namespace GetQuick\Email\Integrations;
+
+use GetQuick\Email\Config;
+use GetQuick\Email\Hooks;
 
 class DiscordService
 {
-    private const OPTION_KEY = 'getquick_email_logger_discord_settings';
-
     public function registerHooks(): void
     {
-        add_action('getquick_email_logger_inserted', [$this, 'handleLog'], 10, 2);
+        add_action(Hooks::PREFIX . 'inserted', [$this, 'handleLog'], 10, 2);
     }
 
+    /**
+     * @param array<string, mixed> $event
+     */
     public function handleLog(int $insertId, array $event): void
     {
         unset($insertId);
@@ -57,16 +61,19 @@ class DiscordService
         ]);
 
         if (is_wp_error($response)) {
-            do_action('getquick_email_logger_discord_delivery_failed', $response, $event, $payload);
+            Hooks::action('discord_delivery_failed', [$response, $event, $payload]);
             return;
         }
 
         $statusCode = wp_remote_retrieve_response_code($response);
         if ($statusCode < 200 || $statusCode >= 300) {
-            do_action('getquick_email_logger_discord_delivery_failed', $response, $event, $payload);
+            Hooks::action('discord_delivery_failed', [$response, $event, $payload]);
         }
     }
 
+    /**
+     * @param array<string, mixed> $event
+     */
     private function buildMessage(array $event): string
     {
         $status = (string) ($event['status'] ?? 'failed');
@@ -74,7 +81,7 @@ class DiscordService
 
         $lines = [
             sprintf('Site: %s', $siteHost),
-            sprintf('Status: %s', $status === 'sent' ? 'SENT' : 'FAILED'),
+            sprintf('Status: %s', strtoupper(sanitize_key($status))),
             sprintf('Time (UTC): %s', (string) ($event['created_at_utc'] ?? gmdate('Y-m-d H:i:s'))),
         ];
 
@@ -100,28 +107,48 @@ class DiscordService
         }
 
         $message = implode("\n", $lines);
-        $message = (string) apply_filters('getquick_email_logger_discord_message', $message, $event);
+        $message = (string) Hooks::filter('discord_message', [$message, $event]);
 
         return $this->truncate($message, 1900);
     }
 
     private function truncate(string $message, int $maxLength): string
     {
-        if (function_exists('mb_strlen') && function_exists('mb_substr')) {
-            if (mb_strlen($message) <= $maxLength) {
-                return $message;
-            }
-
-            return mb_substr($message, 0, $maxLength - 3) . '...';
-        }
-
-        if (strlen($message) <= $maxLength) {
+        if (mb_strlen($message) <= $maxLength) {
             return $message;
         }
 
-        return substr($message, 0, $maxLength - 3) . '...';
+        return mb_substr($message, 0, $maxLength - 3) . '...';
     }
 
+    /**
+     * Sanitizes the Discord settings form.
+     *
+     * @return array<string, bool|int|string>
+     */
+    public static function sanitizeSettings(mixed $input): array
+    {
+        $source = is_array($input) ? $input : [];
+
+        $settings = [
+            'enabled' => ! empty($source['enabled']),
+            'webhook_url' => esc_url_raw((string) ($source['webhook_url'] ?? '')),
+            'username' => sanitize_text_field((string) ($source['username'] ?? '')),
+            'notify_sent' => ! empty($source['notify_sent']),
+            'notify_failed' => ! empty($source['notify_failed']),
+            'include_subject' => ! empty($source['include_subject']),
+            'include_recipients' => ! empty($source['include_recipients']),
+            'timeout_seconds' => max(1, min(15, (int) ($source['timeout_seconds'] ?? 5))),
+        ];
+
+        $settings['username'] = mb_substr((string) $settings['username'], 0, 80);
+
+        return $settings;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
     public function getSettings(): array
     {
         $defaults = [
@@ -135,7 +162,7 @@ class DiscordService
             'timeout_seconds' => 5,
         ];
 
-        $stored = get_option(self::OPTION_KEY, []);
+        $stored = get_option(Config::OPTION_DISCORD, []);
         $stored = is_array($stored) ? $stored : [];
 
         return wp_parse_args($stored, $defaults);
@@ -143,8 +170,8 @@ class DiscordService
 
     private function isEnabled(): bool
     {
-        if (defined('GETQUICK_EMAIL_LOGGER_DISCORD_ENABLED')) {
-            return GETQUICK_EMAIL_LOGGER_DISCORD_ENABLED === true;
+        if (Config::isDefined('DISCORD_ENABLED')) {
+            return Config::bool('DISCORD_ENABLED', false);
         }
 
         $settings = $this->getSettings();
@@ -153,8 +180,9 @@ class DiscordService
 
     private function getWebhookUrl(): string
     {
-        if (defined('GETQUICK_EMAIL_LOGGER_DISCORD_WEBHOOK_URL') && is_string(GETQUICK_EMAIL_LOGGER_DISCORD_WEBHOOK_URL) && GETQUICK_EMAIL_LOGGER_DISCORD_WEBHOOK_URL !== '') {
-            return GETQUICK_EMAIL_LOGGER_DISCORD_WEBHOOK_URL;
+        $constant = Config::string('DISCORD_WEBHOOK_URL');
+        if ($constant !== '') {
+            return $constant;
         }
 
         $settings = $this->getSettings();
@@ -163,8 +191,9 @@ class DiscordService
 
     private function getUsername(): string
     {
-        if (defined('GETQUICK_EMAIL_LOGGER_DISCORD_USERNAME') && is_string(GETQUICK_EMAIL_LOGGER_DISCORD_USERNAME) && GETQUICK_EMAIL_LOGGER_DISCORD_USERNAME !== '') {
-            return trim(GETQUICK_EMAIL_LOGGER_DISCORD_USERNAME);
+        $constant = trim(Config::string('DISCORD_USERNAME'));
+        if ($constant !== '') {
+            return $constant;
         }
 
         $settings = $this->getSettings();
@@ -173,8 +202,8 @@ class DiscordService
 
     private function shouldNotifySent(): bool
     {
-        if (defined('GETQUICK_EMAIL_LOGGER_DISCORD_NOTIFY_SENT')) {
-            return GETQUICK_EMAIL_LOGGER_DISCORD_NOTIFY_SENT === true;
+        if (Config::isDefined('DISCORD_NOTIFY_SENT')) {
+            return Config::bool('DISCORD_NOTIFY_SENT', false);
         }
 
         $settings = $this->getSettings();
@@ -183,8 +212,8 @@ class DiscordService
 
     private function shouldNotifyFailed(): bool
     {
-        if (defined('GETQUICK_EMAIL_LOGGER_DISCORD_NOTIFY_FAILED')) {
-            return GETQUICK_EMAIL_LOGGER_DISCORD_NOTIFY_FAILED === true;
+        if (Config::isDefined('DISCORD_NOTIFY_FAILED')) {
+            return Config::bool('DISCORD_NOTIFY_FAILED', false);
         }
 
         $settings = $this->getSettings();
@@ -193,8 +222,8 @@ class DiscordService
 
     private function shouldIncludeSubject(): bool
     {
-        if (defined('GETQUICK_EMAIL_LOGGER_DISCORD_INCLUDE_SUBJECT')) {
-            return GETQUICK_EMAIL_LOGGER_DISCORD_INCLUDE_SUBJECT === true;
+        if (Config::isDefined('DISCORD_INCLUDE_SUBJECT')) {
+            return Config::bool('DISCORD_INCLUDE_SUBJECT', false);
         }
 
         $settings = $this->getSettings();
@@ -203,8 +232,8 @@ class DiscordService
 
     private function shouldIncludeRecipients(): bool
     {
-        if (defined('GETQUICK_EMAIL_LOGGER_DISCORD_INCLUDE_RECIPIENTS')) {
-            return GETQUICK_EMAIL_LOGGER_DISCORD_INCLUDE_RECIPIENTS === true;
+        if (Config::isDefined('DISCORD_INCLUDE_RECIPIENTS')) {
+            return Config::bool('DISCORD_INCLUDE_RECIPIENTS', false);
         }
 
         $settings = $this->getSettings();
@@ -213,8 +242,8 @@ class DiscordService
 
     private function getTimeout(): int
     {
-        if (defined('GETQUICK_EMAIL_LOGGER_DISCORD_TIMEOUT_SECONDS')) {
-            return (int) GETQUICK_EMAIL_LOGGER_DISCORD_TIMEOUT_SECONDS;
+        if (Config::isDefined('DISCORD_TIMEOUT_SECONDS')) {
+            return Config::int('DISCORD_TIMEOUT_SECONDS', 5, 1, 15);
         }
 
         $settings = $this->getSettings();

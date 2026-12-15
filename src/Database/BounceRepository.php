@@ -2,34 +2,18 @@
 
 declare(strict_types=1);
 
-namespace GetQuick\EmailLogger\Database;
+namespace GetQuick\Email\Database;
 
 class BounceRepository
 {
     public function getTableName(): string
     {
-        global $wpdb;
-
-        $configuredName = defined('GETQUICK_EMAIL_LOGGER_TABLE_NAME')
-            ? constant('GETQUICK_EMAIL_LOGGER_TABLE_NAME')
-            : 'getquick_email_logs';
-        $name = is_string($configuredName) ? $configuredName : 'getquick_email_logs';
-        $name = preg_replace('/[^a-zA-Z0-9_]/', '', $name);
-
-        if (! is_string($name) || $name === '') {
-            $name = 'getquick_email_logs';
-        }
-
-        $prefix = isset($wpdb->prefix) && is_string($wpdb->prefix) ? $wpdb->prefix : '';
-        if ($prefix !== '' && ! str_starts_with($name, $prefix)) {
-            $name = $prefix . ltrim($name, '_');
-        }
-
-        $name = str_replace('_logs', '_bounces', $name);
-
-        return $name !== '' ? $name : $prefix . 'getquick_email_bounces';
+        return TableNames::bounces();
     }
 
+    /**
+     * Adds an address to the suppression list. True when it is on the list afterwards.
+     */
     public function add(string $email, string $type = 'hard', string $reason = ''): bool
     {
         global $wpdb;
@@ -39,19 +23,15 @@ class BounceRepository
             return false;
         }
 
-        $table = $this->getTableName();
-
-        // Check if already exists
-        $exists = $wpdb->get_var($wpdb->prepare("SELECT id FROM {$table} WHERE email = %s", $email));
-        if ($exists) {
+        if ($this->isSuppressed($email)) {
             return true;
         }
 
         return (bool) $wpdb->insert(
-            $table,
+            $this->getTableName(),
             [
                 'email' => $email,
-                'bounce_type' => $type,
+                'bounce_type' => sanitize_key($type) !== '' ? sanitize_key($type) : 'hard',
                 'reason' => sanitize_text_field($reason),
                 'created_at_utc' => gmdate('Y-m-d H:i:s'),
             ],
@@ -68,8 +48,9 @@ class BounceRepository
             return false;
         }
 
-        $table = $this->getTableName();
-        $id = $wpdb->get_var($wpdb->prepare("SELECT id FROM {$table} WHERE email = %s", $email));
+        $id = $wpdb->get_var(
+            $wpdb->prepare('SELECT id FROM %i WHERE email = %s', $this->getTableName(), $email)
+        );
 
         return ! empty($id);
     }
@@ -78,7 +59,6 @@ class BounceRepository
     {
         global $wpdb;
 
-        $table = $this->getTableName();
-        return (bool) $wpdb->delete($table, ['email' => strtolower(trim($email))], ['%s']);
+        return (bool) $wpdb->delete($this->getTableName(), ['email' => strtolower(trim($email))], ['%s']);
     }
 }

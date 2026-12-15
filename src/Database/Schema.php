@@ -2,55 +2,75 @@
 
 declare(strict_types=1);
 
-namespace GetQuick\EmailLogger\Database;
+namespace GetQuick\Email\Database;
 
+use GetQuick\Email\Config;
+
+/**
+ * Creates and upgrades the tables of the current site, after moving any 1.x data.
+ */
 class Schema
 {
-    private LogRepository $repository;
+    private const LOCK_SECONDS = 60;
 
-    public function __construct(LogRepository $repository)
+    public function __construct(private readonly Migration $migration = new Migration())
     {
-        $this->repository = $repository;
     }
 
-    public function maybeInstall(): void
+    public function isCurrent(): bool
     {
-        $schemaOption = defined('GETQUICK_EMAIL_LOGGER_SCHEMA_OPTION')
-            ? (string) constant('GETQUICK_EMAIL_LOGGER_SCHEMA_OPTION')
-            : 'getquick_email_logger_schema_version';
-        $schemaVersion = defined('GETQUICK_EMAIL_LOGGER_SCHEMA_VERSION')
-            ? (string) constant('GETQUICK_EMAIL_LOGGER_SCHEMA_VERSION')
-            : '1.2.0';
-        $schemaLockKey = defined('GETQUICK_EMAIL_LOGGER_SCHEMA_LOCK_KEY')
-            ? (string) constant('GETQUICK_EMAIL_LOGGER_SCHEMA_LOCK_KEY')
-            : 'getquick_email_logger_schema_lock';
+        return get_option(Config::OPTION_SCHEMA_VERSION, '') === Config::SCHEMA_VERSION;
+    }
 
-        $currentVersion = (string) get_option($schemaOption, '');
-        if ($currentVersion === $schemaVersion) {
-            return;
+    /**
+     * Runs the legacy migration and dbDelta when the schema is out of date, or
+     * always when `$force` is true. Returns false if another request holds the lock.
+     */
+    public function maybeInstall(bool $force = false): bool
+    {
+        if (! $force && $this->isCurrent()) {
+            return true;
         }
 
-        if (get_transient($schemaLockKey)) {
-            return;
+        if (! $this->lock()) {
+            return false;
         }
-
-        set_transient($schemaLockKey, '1', MINUTE_IN_SECONDS);
 
         try {
+            $this->migration->run();
             $this->install();
-            update_option($schemaOption, $schemaVersion, false);
+            update_option(Config::OPTION_SCHEMA_VERSION, Config::SCHEMA_VERSION, true);
         } finally {
-            delete_transient($schemaLockKey);
+            delete_option(Config::OPTION_SCHEMA_LOCK);
         }
+
+        return true;
+    }
+
+    private function lock(): bool
+    {
+        $expires = (string) (time() + self::LOCK_SECONDS);
+        if (add_option(Config::OPTION_SCHEMA_LOCK, $expires, '', false)) {
+            return true;
+        }
+
+        $held = get_option(Config::OPTION_SCHEMA_LOCK, '0');
+        if (is_numeric($held) && (int) $held >= time()) {
+            return false;
+        }
+
+        // A request that died while holding the lock: take it over.
+        delete_option(Config::OPTION_SCHEMA_LOCK);
+
+        return add_option(Config::OPTION_SCHEMA_LOCK, $expires, '', false);
     }
 
     private function install(): void
     {
         global $wpdb;
 
-        $tableLogs = $this->repository->getTableName();
-        $bounceRepo = new BounceRepository();
-        $tableBounces = $bounceRepo->getTableName();
+        $tableLogs = TableNames::logs();
+        $tableBounces = TableNames::bounces();
         $charsetCollate = $wpdb->get_charset_collate();
 
         $sqlLogs = "CREATE TABLE {$tableLogs} (

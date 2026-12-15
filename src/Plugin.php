@@ -2,93 +2,75 @@
 
 declare(strict_types=1);
 
-namespace GetQuick\EmailLogger;
+namespace GetQuick\Email;
 
-class Plugin
+use GetQuick\Email\Admin\AdminManager;
+use GetQuick\Email\Database\BounceRepository;
+use GetQuick\Email\Database\LogRepository;
+use GetQuick\Email\Database\Migration;
+use GetQuick\Email\Database\Schema;
+use GetQuick\Email\GraphQL\Schema as GraphQLSchema;
+use GetQuick\Email\Integrations\DiscordService;
+use GetQuick\Email\Mail\Capture;
+use GetQuick\Email\Mail\Resender;
+use GetQuick\Email\Mail\Suppression;
+
+final class Plugin
 {
     private static ?self $instance = null;
 
-    private Database\LogRepository $repository;
-    private Database\BounceRepository $bounceRepository;
-    private Database\Schema $schema;
-    private Mail\Capture $capture;
-    private Mail\Suppression $suppression;
-    private Mail\Resender $resender;
-    private Integrations\DiscordService $discord;
-    private GraphQL\Schema $graphql;
-    private Admin\AdminManager $admin;
+    private readonly LogRepository $repository;
+    private readonly Migration $migration;
+    private readonly Schema $schema;
 
     private function __construct()
     {
-        $this->defineConstants();
-        $this->initComponents();
-        $this->registerHooks();
+        $this->repository = new LogRepository();
+        $this->migration = new Migration();
+        $this->schema = new Schema($this->migration);
     }
 
     public static function getInstance(): self
     {
         if (self::$instance === null) {
             self::$instance = new self();
+            self::$instance->registerHooks();
         }
 
         return self::$instance;
     }
 
-    private function defineConstants(): void
+    public function repository(): LogRepository
     {
-        $constants = [
-            'GETQUICK_EMAIL_LOGGER_ENABLED' => true,
-            'GETQUICK_EMAIL_LOGGER_TABLE_NAME' => 'getquick_email_logs',
-            'GETQUICK_EMAIL_LOGGER_RETENTION_DAYS' => 90,
-            'GETQUICK_EMAIL_LOGGER_CLEANUP_BATCH_SIZE' => 1000,
-            'GETQUICK_EMAIL_LOGGER_CLEANUP_MAX_BATCHES' => 3,
-            'GETQUICK_EMAIL_LOGGER_SENT_WINDOW_DAYS' => 30,
-            'GETQUICK_EMAIL_LOGGER_GRAPHQL_ENABLED' => true,
-            'GETQUICK_EMAIL_LOGGER_GRAPHQL_MAX_PAGE_SIZE' => 100,
-            'GETQUICK_EMAIL_LOGGER_SCHEMA_VERSION' => '1.2.0',
-            'GETQUICK_EMAIL_LOGGER_SCHEMA_OPTION' => 'getquick_email_logger_schema_version',
-            'GETQUICK_EMAIL_LOGGER_SCHEMA_LOCK_KEY' => 'getquick_email_logger_schema_lock',
-            'GETQUICK_EMAIL_LOGGER_CLEANUP_HOOK' => 'getquick_email_logger_cleanup_event',
-            'GETQUICK_EMAIL_LOGGER_ASYNC_ACTION' => 'getquick_email_logger_write_event',
-            'GETQUICK_EMAIL_LOGGER_ASYNC_GROUP' => 'getquick-email-logger',
-        ];
-
-        foreach ($constants as $name => $value) {
-            if (! defined($name)) {
-                define($name, $value);
-            }
-        }
+        return $this->repository;
     }
 
-    private function initComponents(): void
+    public function schema(): Schema
     {
-        $this->repository = new Database\LogRepository();
-        $this->bounceRepository = new Database\BounceRepository();
-        $this->schema = new Database\Schema($this->repository);
-        $this->capture = new Mail\Capture();
-        $this->suppression = new Mail\Suppression($this->bounceRepository);
-        $this->resender = new Mail\Resender($this->repository);
-        $this->discord = new Integrations\DiscordService();
-        $this->graphql = new GraphQL\Schema($this->repository);
-        $this->admin = new Admin\AdminManager($this->repository);
+        return $this->schema;
     }
 
     private function registerHooks(): void
     {
-        if (GETQUICK_EMAIL_LOGGER_ENABLED !== true) {
+        if (! Config::bool('ENABLED', true)) {
             return;
         }
 
-        add_action('init', [$this, 'bootstrap'], 1);
-        add_action(GETQUICK_EMAIL_LOGGER_CLEANUP_HOOK, [$this, 'runCleanup']);
-        add_action(GETQUICK_EMAIL_LOGGER_ASYNC_ACTION, [$this, 'processAsyncEvent'], 10, 1);
+        $bounces = new BounceRepository();
 
-        $this->capture->registerHooks();
-        $this->suppression->registerHooks();
-        $this->resender->registerHooks();
-        $this->discord->registerHooks();
-        $this->graphql->registerHooks();
-        $this->admin->registerHooks();
+        add_action('init', [$this, 'bootstrap'], 1);
+        add_action('admin_init', [$this, 'migrateLegacyData']);
+        add_action(Config::CRON_CLEANUP, [$this, 'runCleanup']);
+        add_action(Config::ASYNC_ACTION, [$this, 'processAsyncEvent'], 10, 1);
+        // Writes 1.x queued in Action Scheduler before the upgrade still land.
+        add_action(Config::legacyName('ASYNC_ACTION', Config::LEGACY_ASYNC_ACTION), [$this, 'processAsyncEvent'], 10, 1);
+
+        (new Capture($bounces))->registerHooks();
+        (new Suppression($bounces))->registerHooks();
+        (new Resender($this->repository))->registerHooks();
+        (new DiscordService())->registerHooks();
+        (new GraphQLSchema($this->repository))->registerHooks();
+        (new AdminManager($this->repository))->registerHooks();
     }
 
     public function bootstrap(): void
@@ -97,24 +79,33 @@ class Plugin
         $this->scheduleCleanup();
     }
 
-    private function scheduleCleanup(): void
+    /**
+     * Picks up 1.x data that appeared after the upgrade (a rollback to 1.x and forward again).
+     */
+    public function migrateLegacyData(): void
     {
-        if (wp_next_scheduled(GETQUICK_EMAIL_LOGGER_CLEANUP_HOOK) !== false) {
+        if ($this->migration->pending()) {
+            $this->schema->maybeInstall(true);
+        }
+    }
+
+    public function scheduleCleanup(): void
+    {
+        if (wp_next_scheduled(Config::CRON_CLEANUP) !== false) {
             return;
         }
 
-        wp_schedule_event(time() + HOUR_IN_SECONDS, 'daily', GETQUICK_EMAIL_LOGGER_CLEANUP_HOOK);
+        wp_schedule_event(time() + HOUR_IN_SECONDS, 'daily', Config::CRON_CLEANUP);
     }
 
     public function runCleanup(): void
     {
-        $retentionDays = max(1, (int) GETQUICK_EMAIL_LOGGER_RETENTION_DAYS);
-        $batchSize = max(1, (int) GETQUICK_EMAIL_LOGGER_CLEANUP_BATCH_SIZE);
-        $maxBatches = max(1, (int) GETQUICK_EMAIL_LOGGER_CLEANUP_MAX_BATCHES);
+        $retentionDays = Config::int('RETENTION_DAYS', 90, 1, 3650);
+        $batchSize = Config::int('CLEANUP_BATCH_SIZE', 1000, 1, 100000);
+        $maxBatches = Config::int('CLEANUP_MAX_BATCHES', 3, 1, 1000);
         $cutoff = gmdate('Y-m-d H:i:s', time() - ($retentionDays * DAY_IN_SECONDS));
 
         $deletedTotal = 0;
-
         for ($batch = 0; $batch < $maxBatches; $batch++) {
             $deleted = $this->repository->deleteBefore($cutoff, $batchSize);
             $deletedTotal += $deleted;
@@ -124,11 +115,37 @@ class Plugin
             }
         }
 
-        do_action('getquick_email_logger_cleanup_completed', $deletedTotal, $cutoff);
+        Hooks::action('cleanup_completed', [$deletedTotal, $cutoff]);
     }
 
-    public function processAsyncEvent(array $event): void
+    public function processAsyncEvent(mixed $event): void
     {
-        $this->repository->insert($event);
+        if (is_array($event)) {
+            $this->repository->insert($event);
+        }
+    }
+
+    /**
+     * Activation: migrate 1.x data and create tables now rather than on the next request.
+     */
+    public static function activate(bool $networkWide = false): void
+    {
+        // Each site of a network migrates on its own next request; while 1.x is
+        // active, migrating would move its tables from under it.
+        if ((is_multisite() && $networkWide) || Lifecycle\LegacyGuard::legacyLoaded()) {
+            return;
+        }
+
+        $plugin = self::getInstance();
+        $plugin->schema()->maybeInstall(true);
+        $plugin->scheduleCleanup();
+    }
+
+    /**
+     * For tests only.
+     */
+    public static function reset(): void
+    {
+        self::$instance = null;
     }
 }

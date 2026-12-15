@@ -1,7 +1,12 @@
-# Dependencies
 /vendor/
-
-# macOS
+/node_modules/
+/.phpunit.cache/
+/.phpunit.result.cache
+/.php-cs-fixer.cache
+/.env
+/.env.*
+/auth.json
+*.log
 .DS_Store
 
 # IDEs
@@ -10,17 +15,4 @@
 *.swp
 *.swo
 
-# Logs
-*.log
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
-
-# WordPress / Temp
 wp-cli.local.yml
-.phpunit.result.cache
-
-# Development tools
-.gemini/
-GEMINI.md
-email-logs-implementation-todo.md

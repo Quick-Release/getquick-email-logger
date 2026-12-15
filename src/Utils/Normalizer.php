@@ -2,10 +2,14 @@
 
 declare(strict_types=1);
 
-namespace GetQuick\EmailLogger\Utils;
+namespace GetQuick\Email\Utils;
 
 class Normalizer
 {
+    /**
+     * @param string|array<int|string, mixed> $headers
+     * @return array<string, string>
+     */
     public static function headers(string|array $headers): array
     {
         if ($headers === '' || $headers === []) {
@@ -43,6 +47,10 @@ class Normalizer
         return $normalized;
     }
 
+    /**
+     * @param string|array<int|string, mixed> $value
+     * @return array<int, string>
+     */
     public static function emailList(string|array $value): array
     {
         $parts = is_array($value) ? $value : [$value];
@@ -85,10 +93,6 @@ class Normalizer
             $subject = '(no subject)';
         }
 
-        if (function_exists('mb_substr')) {
-            return mb_substr($subject, 0, 255);
-        }
-
-        return substr($subject, 0, 255);
+        return mb_substr($subject, 0, 255);
     }
 }
