@@ -76,6 +76,7 @@
     "version:check": "php scripts/check-version.php",
     "test": "phpunit --testsuite unit",
     "test:integration": "phpunit --testsuite integration",
+    "test:remote-uploads": "sh tests/remote-uploads/run.sh",
     "check": [
       "@lint",
       "@version:check",

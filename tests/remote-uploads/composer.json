@@ -1,0 +1,12 @@
+{
+  "name": "getquick/email-remote-uploads-test",
+  "require": {
+    "humanmade/s3-uploads": "3.0.14",
+    "roots/wordpress-full": "7.2",
+    "woocommerce/action-scheduler": "4.2.0"
+  },
+  "config": {
+    "allow-plugins": false,
+    "platform": { "php": "8.4.1" }
+  }
+}

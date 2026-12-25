@@ -60,6 +60,12 @@ Point it elsewhere with `GQ_EMAIL_TEST_DB_HOST`, `_NAME`, `_USER` and
 `_PASSWORD`. CI (`.github/workflows/checks.yml`) runs `composer check` on PHP
 8.3, 8.4 and 8.5, and both integration modes on MariaDB.
 
+Run `composer test:remote-uploads` after `composer install` with Docker Compose
+available. CI runs it in the single-site job. It creates its own WordPress and
+MariaDB containers with no published ports. The test checks sent and failed
+mail over HTTP, first with immediate logging and then with standalone Action
+Scheduler. A control writes through S3 Uploads to the local counting bucket.
+
 ## Releasing
 
 1. Bump `Version:` and `GQ_EMAIL_VERSION` in `gq-email.php`, and move the
