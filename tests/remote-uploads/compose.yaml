@@ -1,0 +1,16 @@
+services:
+  db:
+    image: mariadb:11.4
+    environment:
+      MARIADB_DATABASE: email
+      MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: "yes"
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 1s
+      retries: 60
+  wordpress:
+    image: wordpress:cli-php8.4
+    entrypoint: ["sh", "/checkout/tests/remote-uploads/test.sh"]
+    volumes:
+      - ../../:/checkout:ro
+      - ${PACKAGES}/vendor:/packages:ro

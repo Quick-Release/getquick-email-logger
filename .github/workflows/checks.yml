@@ -73,3 +73,5 @@ jobs:
           coverage: none
       - run: composer install --no-interaction --prefer-dist
       - run: composer test:integration
+      - if: matrix.mode == 'single'
+        run: composer test:remote-uploads
